@@ -1,57 +1,93 @@
+
 from contextlib import asynccontextmanager
 from pathlib import Path
 
 import joblib
 import numpy as np
 import pandas as pd
-from fastapi import FastAPI, HTTPException
 
+from fastapi import FastAPI, Request
 from schemas import CustomerFeatures, PredictionResponse
 
-MODEL_PATH = Path(__file__).parent / "model.joblib"
+
+FEATURE_COLUMNS = [
+    "genre_bota",
+    "espece",
+    "stadededeveloppement",
+    "hauteurarbre",
+    "typenature",
+    "latitude",
+    "longitude"
+]
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Démarrage : chargement unique du modèle
-    app.state.model = joblib.load(MODEL_PATH)
-    print(f"Modèle chargé : {type(app.state.model).__name__}")
+
+    model_path = Path(__file__).with_name("model.joblib")
+
+    app.state.model = joblib.load(model_path)
+
     yield
-    # Arrêt
+
     app.state.model = None
 
 
 app = FastAPI(
     title="DataProphet API",
-    description="API de prédiction servant un modèle scikit-learn.",
-    version="0.1.0",
-    lifespan=lifespan,
+    description="""
+    API de prédiction de l'année de plantation des arbres.
+
+    Cette API utilise un modèle RandomForestRegressor
+    entraîné avec Scikit-learn.
+    """,
+    version="1.0.0",
+    lifespan=lifespan
 )
 
 
+# Route de vérification
 @app.get("/health")
 def health():
-    return {"status": "ok", "message": "Le service est actif"}
+
+    return {
+        "status": "ok"
+    }
 
 
-@app.post("/api/predict", response_model=PredictionResponse)
-def predict(features: CustomerFeatures):
-    model = app.state.model
-    if model is None:
-        raise HTTPException(status_code=503, detail="Modèle non chargé")
+# Route de prédiction
+@app.post(
+    "/api/predict",
+    response_model=PredictionResponse,
+    summary="Prédire l'année de plantation"
+)
+def predict(
+    features: CustomerFeatures,
+    request: Request
+):
 
-    # None -> NaN pour que les imputers du pipeline fonctionnent
-    row = {k: (np.nan if v is None else v) for k, v in features.model_dump().items()}
+    # Récupération du modèle chargé au démarrage
+    model = request.app.state.model
 
-    # DataFrame 2D d'une ligne : forme (1, 7), colonnes nommées
-    X = pd.DataFrame([row])
+    # Conversion des données Pydantic en dictionnaire
+    data = features.model_dump()
 
-    # Même ordre de colonnes qu'à l'entraînement
-    if hasattr(model, "feature_names_in_"):
-        X = X[list(model.feature_names_in_)]
+    # Création d'un DataFrame avec les colonnes attendues
+    input_data = pd.DataFrame(
+        [data],
+        columns=FEATURE_COLUMNS
+    )
 
-    prediction = float(model.predict(X)[0])
+    # Conversion des valeurs null en NaN
+    input_data = input_data.replace({None: np.nan})
+
+    # Prédiction avec le pipeline Scikit-learn
+    prediction = float(model.predict(input_data)[0])
+
+    # Création du label lisible
+    year = round(prediction)
+
     return PredictionResponse(
         prediction=prediction,
-        label=f"Année de plantation estimée : {round(prediction)}",
+        label=f"Année de plantation estimée : {year}"
     )
